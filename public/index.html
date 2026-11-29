@@ -113,12 +113,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
     <div id="strip" role="img" aria-label="Hourly AQI forecast"></div>
     <div class="axis"><span id="ax1"></span><span id="ax2"></span></div>
     <p id="windowTxt" style="margin:10px 0 0;font-weight:700"></p>
+    <p class="note">Hourly values are interpolated from a 3-hourly model, so treat the window as a guide: the broad pattern matters more than the exact hour. Bars show hourly levels, so they swing more than the 24-hour average above.</p>
   </section>
 
   <section class="panel" id="fcp" hidden aria-label="Seven day outlook">
-    <h2>7-day smog outlook</h2>
+    <h2 id="fcTitle">Smog outlook</h2>
     <div class="fc" id="fc"></div>
     <div class="alert" id="fcAlert"></div>
+    <p class="note">Model forecast (Copernicus CAMS, about 45 km grid), not a street-level measurement. Nearer days are more reliable than later ones. Check your local CPCB station for the official reading.</p>
   </section>
 
   <section class="panel" id="lbp" hidden>
@@ -202,6 +204,19 @@ function cpcb(pm25, pm10){
   if (a == null && b == null) return null;
   return (a ?? -1) >= (b ?? -1) ? { i: a, dom: 'PM2.5' } : { i: b, dom: 'PM10' };
 }
+// CPCB reports AQI from the average of the last 24 hours. Needs at least 16 valid hourly values.
+function trailMean(arr, i){
+  let sum = 0, n = 0;
+  for (let k = Math.max(0, i - 23); k <= i; k++) if (arr[k] != null) { sum += arr[k]; n++; }
+  return n >= 16 ? sum / n : null;
+}
+const cpcb24 = (p25, p10, i) => cpcb(trailMean(p25, i), trailMean(p10, i));
+// one location's API response (current + hourly incl. past day) -> India AQI (24h average, falls back to hourly) and hourly value
+function idx24(o){
+  const i = o.hourly?.time ? o.hourly.time.indexOf(o.current.time.slice(0, 13) + ':00') : -1;
+  const c24 = i >= 0 ? cpcb24(o.hourly.pm2_5 || [], o.hourly.pm10 || [], i) : null, now = cpcb(o.current.pm2_5, o.current.pm10);
+  return { c: c24 ? c24.i : (now ? now.i : null), cNow: now ? now.i : null };
+}
 // o = { a: US AQI, c: India AQI or null } -> value, band and scale name in the scale the user chose
 function info(o){
   if (state.scale === 'IN' && o.c != null) return { v: o.c, b: IBANDS.find(x => o.c <= x[0]), s: 'India AQI' };
@@ -245,15 +260,15 @@ async function loadAir(quiet){
   const { lat, lon, name } = state.loc; showErr('');
   if (!quiet || !state.air) $('#cat').textContent = 'Loading...';
   try {
-    const u = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&current=us_aqi,pm2_5,pm10,nitrogen_dioxide,ozone&hourly=us_aqi,pm2_5,pm10&forecast_days=7&timezone=auto`;
+    const u = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&current=us_aqi,pm2_5,pm10,nitrogen_dioxide,ozone&hourly=us_aqi,pm2_5,pm10&past_days=1&forecast_days=7&timezone=auto`;
     const d = await jget(u);
     const c = d.current; if (c?.us_aqi == null) throw 1;
     const times = d.hourly.time, vals = d.hourly.us_aqi, p25 = d.hourly.pm2_5 || [], p10 = d.hourly.pm10 || [];
     let i0 = Math.max(0, times.indexOf(c.time.slice(0,13) + ':00'));
     state.hours = [];
     for (let i = i0; i < Math.min(i0 + 24, times.length); i++) if (vals[i] != null) state.hours.push({ h: +times[i].slice(11,13), a: Math.round(vals[i]), c: cpcb(p25[i], p10[i])?.i ?? null, next: times[i].slice(0,10) !== c.time.slice(0,10) });
-    const ci = cpcb(c.pm2_5, c.pm10); state.air = { aqi: Math.round(c.us_aqi), c: ci ? ci.i : null, dom: ci ? ci.dom : null, pm25: c.pm2_5, pm10: c.pm10, no2: c.nitrogen_dioxide, o3: c.ozone, time: c.time };
-    state.days = dayStats(times, vals, p25, p10); state.fetched = Date.now(); findWindow(); render();
+    const ci = cpcb(c.pm2_5, c.pm10), c24 = cpcb24(p25, p10, i0), cb = c24 || ci; state.air = { aqi: Math.round(c.us_aqi), c: cb ? cb.i : null, dom: cb ? cb.dom : null, cNow: ci ? ci.i : null, avg24: !!c24, pm25avg: trailMean(p25, i0), pm25: c.pm2_5, pm10: c.pm10, no2: c.nitrogen_dioxide, o3: c.ozone, time: c.time };
+    state.days = dayStats(times, vals, p25, p10).filter(x => x.d >= c.time.slice(0, 10)); state.fetched = Date.now(); findWindow(); render();
   } catch { if (quiet && state.air) return; showErr('Could not load live air data for this location. Try again in a minute or pick another city.'); $('#cat').textContent = 'No data'; }
 }
 function findWindow(){
@@ -271,10 +286,13 @@ const winLabel = w => `${hr12(w.from)} to ${hr12(w.to)}${w.next ? ' tomorrow' : 
 // ---------- render ----------
 function renderScale(a, I){
   $('#sIN').setAttribute('aria-pressed', String(state.scale === 'IN')); $('#sUS').setAttribute('aria-pressed', String(state.scale === 'US'));
-  const alt = I.s === 'India AQI' ? { v: a.aqi, b: band(a.aqi), s: 'US AQI' } : (a.c != null ? { v: a.c, b: IBANDS.find(x => a.c <= x[0]), s: 'India AQI' } : null);
-  $('#alt').textContent = alt ? `Also: ${alt.s} ${alt.v} (${alt.b[1]})${a.dom ? ' · main pollutant: ' + a.dom : ''}` : '';
+  const ub = band(a.aqi), ib = a.c != null ? IBANDS.find(x => a.c <= x[0]) : null, dom = a.dom ? ' · main pollutant: ' + a.dom : '';
+  let alt = '';
+  if (I.s === 'India AQI') alt = `${a.avg24 && a.cNow != null ? `Right now (hourly): India AQI ${a.cNow} (${IBANDS.find(x => a.cNow <= x[0])[1]}) · ` : ''}US AQI ${a.aqi} (${ub[1]})${dom}`;
+  else if (ib) alt = `Also: India AQI ${a.c} (${ib[1]}${a.avg24 ? ', 24-hour average' : ''})${dom}`;
+  $('#alt').textContent = alt;
   $('#scaleNote').textContent = state.scale === 'IN'
-    ? 'India scale: National AQI (CPCB), estimated from hourly PM2.5 and PM10. Official figures use 24-hour averages, so they can differ a little. Health guidance below follows the stricter US scale to protect sensitive groups.'
+    ? 'India scale: CPCB National AQI from the last 24 hours of PM2.5 and PM10 (the official averaging method), using model data. Hourly bars below swing more than this average. Health guidance follows the stricter US scale to protect sensitive groups.'
     : "US EPA scale. India's CPCB scale rates the same air differently; switch above to compare.";
 }
 function setScale(sc){ state.scale = sc; store.set('scale', sc); if (state.air) render(); else { $('#sIN').setAttribute('aria-pressed', String(sc === 'IN')); $('#sUS').setAttribute('aria-pressed', String(sc === 'US')); } }
@@ -284,16 +302,16 @@ function render(){
   document.documentElement.style.setProperty('--band', b[2]);
   document.documentElement.style.setProperty('--haze', Math.min(a.aqi / 320, .85));
   $('#aqi').textContent = I.v; $('#cat').textContent = b[1]; renderScale(a, I);
-  const cig = a.pm25 != null ? (a.pm25 / 22) : null;
+  const pmBasis = a.pm25avg ?? a.pm25, cig = pmBasis != null ? pmBasis / 22 : null;
   $('#headline').textContent = cig != null ? `Breathing this air for a full day is roughly like smoking ${cig < .5 ? 'less than one cigarette' : cig.toFixed(1) + ' cigarettes'} (rule of thumb: 22 µg/m³ PM2.5 ≈ 1 cigarette a day).` : 'Live air quality loaded.';
-  $('#where').textContent = `${state.loc.name} · ${I.s} · updated ${a.time.replace('T', ' ')} local time`;
+  $('#where').textContent = `${state.loc.name} · ${I.s}${state.scale === 'IN' && I.s === 'India AQI' && a.avg24 ? ' (24-hour average)' : ''} · updated ${a.time.replace('T', ' ')} local time`;
   $('#pm').innerHTML = [['PM2.5', a.pm25, 'µg/m³'], ['PM10', a.pm10, 'µg/m³'], ['NO₂', a.no2, 'µg/m³'], ['Ozone', a.o3, 'µg/m³']].map(x => x[1] == null ? '' : `<span><b>${Math.round(x[1])}</b>${x[0]} ${x[2]}</span>`).join('');
   // strip
   const H = state.hours; $('#timeline').hidden = !H.length;
   $('#strip').innerHTML = H.map((x, i) => { const inW = state.win && (i === state.win.i || i === state.win.i + 1); const X = info(x);
-    return `<div class="${inW ? 'best' : ''}" title="${hr12(x.h)}: ${X.s} ${X.v}" style="height:${Math.max(6, Math.min(X.v, 300) / 3)}%;background:${X.b[2]}"></div>`; }).join('');
+    return `<div class="${inW ? 'best' : ''}" title="${hr12(x.h)}: ${X.s} ${X.v}" style="height:${Math.max(6, Math.min(X.v, 500) / 5)}%;background:${X.b[2]}"></div>`; }).join('');
   if (H.length) { $('#ax1').textContent = 'Now (' + hr12(H[0].h) + ')'; $('#ax2').textContent = hr12(H[H.length-1].h); }
-  $('#windowTxt').textContent = state.win ? `Cleanest daytime window: ${winLabel(state.win)} (average ${I.s} about ${info({ a: state.win.avg, c: state.win.cavg }).v}).` : '';
+  $('#windowTxt').textContent = state.win ? `Cleanest daytime window: ${winLabel(state.win)} (average hourly ${I.s} about ${info({ a: state.win.avg, c: state.win.cavg }).v}).` : '';
   renderPlan(); calc(); renderExtra();
 }
 
@@ -369,7 +387,7 @@ function context(){
   if (!state.air) return 'No location selected yet.';
   const a = state.air, p = state.p, on = Object.keys(p).filter(k => p[k] === true);
   const hh = [['kids','children under 12'],['elderly','adults over 60'],['resp','someone with asthma/heart/lung condition'],['pregnant','a pregnancy']].filter(x => p[x[0]]).map(x => x[1]);
-  return `Location: ${state.loc.name}. US AQI now: ${a.aqi} (${band(a.aqi)[1]}).${a.c != null ? ` India CPCB AQI: ${a.c} (${IBANDS.find(x => a.c <= x[0])[1]}).` : ''} The user is viewing the ${state.scale === 'IN' ? 'India (CPCB)' : 'US (EPA)'} scale; safety guidance follows the stricter US scale. PM2.5: ${Math.round(a.pm25 ?? 0)} ug/m3. Cleanest daytime window: ${state.win ? winLabel(state.win) + ', US AQI about ' + state.win.avg : 'unknown'}. Worst daytime hour: ${state.worst ? hr12(state.worst.h) + ', US AQI ' + state.worst.a : 'unknown'}. Higher-risk household members: ${hh.length ? hh.join(', ') : 'NONE (do not assume any children, elders or patients)'}. Exercises outdoors: ${p.exercise ? 'yes' : 'no'}. Has air purifier: ${p.purifier ? 'yes' : 'no'}. Commute: ${p.commute}. Cooking: ${p.cooking}. Heating: ${p.heating}.`;
+  return `Location: ${state.loc.name}. US AQI now: ${a.aqi} (${band(a.aqi)[1]}).${a.c != null ? ` India CPCB AQI (24-hour average method): ${a.c} (${IBANDS.find(x => a.c <= x[0])[1]})${a.avg24 && a.cNow != null ? ', right now (hourly): ' + a.cNow : ''}.` : ''} The user is viewing the ${state.scale === 'IN' ? 'India (CPCB)' : 'US (EPA)'} scale; safety guidance follows the stricter US scale. PM2.5: ${Math.round(a.pm25 ?? 0)} ug/m3. Cleanest daytime window: ${state.win ? winLabel(state.win) + ', US AQI about ' + state.win.avg : 'unknown'}. Worst daytime hour: ${state.worst ? hr12(state.worst.h) + ', US AQI ' + state.worst.a : 'unknown'}. Higher-risk household members: ${hh.length ? hh.join(', ') : 'NONE (do not assume any children, elders or patients)'}. Exercises outdoors: ${p.exercise ? 'yes' : 'no'}. Has air purifier: ${p.purifier ? 'yes' : 'no'}. Commute: ${p.commute}. Cooking: ${p.cooking}. Heating: ${p.heating}.`;
 }
 var offline = function offline(q){
   if (!state.air) return 'Pick a city first so I can use live air data. Meanwhile: keep windows shut during smog peaks, wear a fitted N95 outdoors, and run a purifier in the bedroom.';
@@ -407,12 +425,12 @@ async function placeIntent(text){
     const g = await jget(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(phrase)}&count=3&language=en`);
     const c = (g.results || []).find(x => /^(PPL|ADM)/.test(x.feature_code || '') && (phrase.includes(x.name.toLowerCase()) || x.name.toLowerCase().includes(phrase)));
     if (!c || (state.loc && c.name === state.loc.name)) return null;
-    const d = await jget(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${c.latitude}&longitude=${c.longitude}&current=us_aqi,pm2_5,pm10`);
+    const d = await jget(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${c.latitude}&longitude=${c.longitude}&current=us_aqi,pm2_5,pm10&hourly=pm2_5,pm10&past_days=1&forecast_days=1&timezone=auto`);
     if (d.current?.us_aqi == null) return null;
-    return { name: c.name, lat: c.latitude, lon: c.longitude, aqi: Math.round(d.current.us_aqi), c: cpcb(d.current.pm2_5, d.current.pm10)?.i ?? null, pm25: d.current.pm2_5 };
+    return { name: c.name, lat: c.latitude, lon: c.longitude, aqi: Math.round(d.current.us_aqi), c: idx24(d).c, pm25: d.current.pm2_5 };
   } catch { return null; }
 }
-const placeCtx = p => p ? ` OTHER PLACE ASKED ABOUT: ${p.name}: US AQI ${p.aqi} (${band(p.aqi)[1]})${p.c != null ? ', India CPCB AQI ' + p.c + ' (' + IBANDS.find(x => p.c <= x[0])[1] + ')' : ''}, PM2.5 ${Math.round(p.pm25 ?? 0)} ug/m3 right now. Answer for that place with these live numbers.` : '';
+const placeCtx = p => p ? ` OTHER PLACE ASKED ABOUT: ${p.name}: US AQI ${p.aqi} (${band(p.aqi)[1]})${p.c != null ? ', India CPCB AQI (24-hour average) ' + p.c + ' (' + IBANDS.find(x => p.c <= x[0])[1] + ')' : ''}, PM2.5 ${Math.round(p.pm25 ?? 0)} ug/m3 right now. Answer for that place with these live numbers.` : '';
 function attachSwitch(el, p){
   if (!p) return; const b = document.createElement('button'); b.className = 'ghost'; b.style.marginTop = '8px';
   b.textContent = `Show ${p.name} on my dashboard`; b.onclick = () => { setLoc(p.name, p.lat, p.lon); window.scrollTo({ top: 0, behavior: 'smooth' }); }; el.appendChild(b);
@@ -450,12 +468,13 @@ function dayStats(times, vals, p25, p10){
   });
   const mean = a => a.length ? a.reduce((x, y) => x + y) / a.length : null;
   // India daily value = index of the day's mean PM (the 24-hour-average method CPCB uses)
-  return Object.entries(m).map(([d, e]) => { const ci = cpcb(mean(e.p), mean(e.q)); return { d, avg: Math.round(mean(e.v)), max: Math.max(...e.v), cavg: ci ? ci.i : null, cmax: e.c.length ? Math.max(...e.c) : null }; });
+  return Object.entries(m).map(([d, e]) => { const ci = cpcb(mean(e.p), mean(e.q)); return { d, n: e.v.length, avg: Math.round(mean(e.v)), max: Math.max(...e.v), cavg: ci ? ci.i : null, cmax: e.c.length ? Math.max(...e.c) : null }; });
 }
 function drawForecast(){
-  const D = state.days; $('#fcp').hidden = !D?.length; if (!D?.length) return;
+  const D = (state.days || []).filter(x => x.n >= 20); $('#fcp').hidden = !D.length; if (!D.length) return;
+  $('#fcTitle').textContent = `${D.length}-day smog outlook`;
   const day = x => new Date(x + 'T00:00').toLocaleDateString('en', { weekday: 'short' });
-  $('#fc').innerHTML = D.map((x, i) => { const X = info({ a: x.avg, c: x.cavg }), M = info({ a: x.max, c: x.cmax }); return `<div title="Average ${X.s} ${X.v}, peak ${M.v}"><b>${X.v}</b><i style="height:${Math.max(8, Math.min(X.v, 300) / 3)}px;background:${X.b[2]}"></i>${i ? day(x.d) : 'Today'}</div>`; }).join('');
+  $('#fc').innerHTML = D.map((x, i) => { const X = info({ a: x.avg, c: x.cavg }), M = info({ a: x.max, c: x.cmax }); return `<div title="Average ${X.s} ${X.v}, peak ${M.v}"><b>${X.v}</b><i style="height:${Math.max(8, Math.min(X.v, 500) / 5)}px;background:${X.b[2]}"></i>${i ? day(x.d) : 'Today'}</div>`; }).join('');
   const dv = x => info({ a: x.avg, c: x.cavg }).v;
   const t = D[0], n = D[1]; let msg = 'Air looks steady this week. Follow today\'s plan.';
   const clean = D.slice(1).reduce((a, b) => b.avg < a.avg ? b : a, D[1] || t);
@@ -465,16 +484,16 @@ function drawForecast(){
 }
 async function loadBoard(){
   try {
-    const u = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${BOARD.map(c => c[1]).join(',')}&longitude=${BOARD.map(c => c[2]).join(',')}&current=us_aqi,pm2_5,pm10`;
+    const u = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${BOARD.map(c => c[1]).join(',')}&longitude=${BOARD.map(c => c[2]).join(',')}&current=us_aqi,pm2_5,pm10&hourly=pm2_5,pm10&past_days=1&forecast_days=1&timezone=auto`;
     const d = await jget(u); const arr = Array.isArray(d) ? d : [d];
-    state.board = BOARD.map((c, i) => ({ n: c[0], a: Math.round(arr[i]?.current?.us_aqi), c: cpcb(arr[i]?.current?.pm2_5, arr[i]?.current?.pm10)?.i ?? null })).filter(x => !isNaN(x.a)).sort((a, b) => b.a - a.a);
+    state.board = BOARD.map((c, i) => ({ n: c[0], a: Math.round(arr[i]?.current?.us_aqi), c: arr[i]?.current ? idx24(arr[i]).c : null })).filter(x => !isNaN(x.a)).sort((a, b) => b.a - a.a);
     drawBoard();
   } catch {}
 }
 function drawBoard(){
   if (!state.board?.length) { $('#lbp').hidden = true; return; } $('#lbp').hidden = false;
   const B = state.board.slice().sort((x, y) => info(y).v - info(x).v), me = state.loc?.name;
-  $('#lb').innerHTML = B.map(x => { const X = info(x); return `<div class="lb ${x.n === me ? 'me' : ''}"><span>${esc(x.n)}</span><i style="width:${Math.max(3, Math.min(X.v, 400) / 4)}%;background:${X.b[2]}"></i><span>${X.v}</span></div>`; }).join('');
+  $('#lb').innerHTML = B.map(x => { const X = info(x); return `<div class="lb ${x.n === me ? 'me' : ''}"><span>${esc(x.n)}</span><i style="width:${Math.max(3, Math.min(X.v, 500) / 5)}%;background:${X.b[2]}"></i><span>${X.v}</span></div>`; }).join('');
 }
 const ACTS = ['Went outside only in the cleaner window','Wore a fitted N95 on a smoggy day','Ran a purifier or sealed one clean room','Used metro, bus, carpool, cycle or walked','Cooked with the exhaust on','Did not burn wood, leaves or waste'];
 const today = () => new Date().toLocaleDateString('sv');

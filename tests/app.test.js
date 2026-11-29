@@ -5,7 +5,12 @@ const fs = require('fs'), path = require('path');
 const { JSDOM } = require('jsdom');
 const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
 
-const hourly = () => { const time = [], us_aqi = [], pm2_5 = [], pm10 = []; for (let d = 0; d < 7; d++) for (let h = 0; h < 24; h++) { time.push(`2026-12-${String(1 + d).padStart(2, '0')}T${String(h).padStart(2, '0')}:00`); const bad = h < 9 || h > 18; us_aqi.push(bad ? 230 : 130); pm2_5.push(bad ? 140 : 70); pm10.push(bad ? 200 : 100); } return { time, us_aqi, pm2_5, pm10 }; };
+const hourly = () => { // previous day + 7 forecast days, like past_days=1
+  const time = [], us_aqi = [], pm2_5 = [], pm10 = [];
+  for (let d = 0; d < 8; d++) { const day = new Date(Date.UTC(2026, 10, 30 + d)).toISOString().slice(0, 10);
+    for (let h = 0; h < 24; h++) { time.push(`${day}T${String(h).padStart(2, '0')}:00`); const bad = h < 9 || h > 18;
+      us_aqi.push(bad ? 230 : 130); pm2_5.push(bad ? 140 : 70); pm10.push(bad ? 200 : 100); } }
+  return { time, us_aqi, pm2_5, pm10 }; };
 let chatMode = 'ok', chatCalls = 0, lastChat = null;
 const J = o => Promise.resolve({ ok: true, json: () => Promise.resolve(o) });
 function mockFetch(url, opts) {
@@ -24,11 +29,11 @@ test.before(async () => {
 });
 test.after(() => w.close());
 
-test('loads a default city immediately so the page is never empty', () => assert.equal($('#aqi').textContent, '218'));
+test('loads a default city immediately so the page is never empty', () => assert.equal($('#aqi').textContent, '269'));
 test('shows live city ranking on load', () => assert.ok($('#lb').children.length >= 10));
 test('loads AQI, 24h chart and 7-day outlook for a city', async () => {
   $('#quick button').click(); await wait(400);
-  assert.equal($('#aqi').textContent, '218');
+  assert.equal($('#aqi').textContent, '269');
   assert.equal($('#strip').children.length, 24);
   assert.equal($('#fc').children.length, 7);
   assert.equal(d.querySelectorAll('.group').length, 3);
@@ -97,7 +102,7 @@ test('CPCB uses the worst of PM2.5 and PM10 and handles missing data', () => {
 });
 test('India scale is the default and shows CPCB value with US value alongside', () => {
   assert.equal($('#sIN').getAttribute('aria-pressed'), 'true');
-  assert.equal($('#aqi').textContent, '218'); assert.equal($('#cat').textContent, 'Poor');
+  assert.equal($('#aqi').textContent, '269'); assert.equal($('#cat').textContent, 'Poor');
   assert.match($('#alt').textContent, /US AQI 178/); assert.match($('#alt').textContent, /PM2\.5/);
   assert.match($('#where').textContent, /India AQI/);
 });
@@ -105,15 +110,34 @@ test('toggle switches hero, chart, outlook, ranking and plan banner to US scale'
   const rowsIN = $('#lb').textContent;
   $('#sUS').click();
   assert.equal($('#aqi').textContent, '178'); assert.match($('#cat').textContent, /Unhealthy/);
-  assert.match($('#alt').textContent, /India AQI 218/); assert.match($('#where').textContent, /US AQI/);
+  assert.match($('#alt').textContent, /India AQI 269 \(Poor, 24-hour average\)/); assert.match($('#where').textContent, /US AQI/);
   assert.match($('#pbanner').textContent, /US AQI 178/);
   assert.match($('#strip').firstChild.getAttribute('title'), /US AQI/);
   assert.notEqual($('#lb').textContent, rowsIN);
   assert.equal(w.localStorage.getItem('scale'), '"US"');
-  $('#sIN').click(); assert.equal($('#aqi').textContent, '218'); assert.match($('#pbanner').textContent, /India AQI 218/);
+  $('#sIN').click(); assert.equal($('#aqi').textContent, '269'); assert.match($('#pbanner').textContent, /India AQI 269/);
 });
 test('assistant context carries both scales and which one the user is viewing', async () => {
   $('#msg').value = 'Any more tips'; $('#send').click(); await wait(400);
-  assert.match(lastChat.context, /US AQI now: 178/); assert.match(lastChat.context, /India CPCB AQI: 218 \(Poor\)/);
+  assert.match(lastChat.context, /US AQI now: 178/); assert.match(lastChat.context, /India CPCB AQI \(24-hour average method\): 269 \(Poor\), right now \(hourly\): 218/);
   assert.match(lastChat.context, /viewing the India \(CPCB\) scale/);
+});
+
+test('outlook title shows real day count and drops incomplete days', () => {
+  w.eval("state.days = [{d:'2026-12-01',n:24,avg:100,max:120,cavg:90,cmax:100},{d:'2026-12-02',n:24,avg:110,max:130,cavg:95,cmax:105},{d:'2026-12-03',n:6,avg:300,max:300,cavg:300,cmax:300}]; drawForecast()");
+  assert.equal($('#fc').children.length, 2);
+  assert.match($('#fcTitle').textContent, /^2-day smog outlook/);
+});
+
+test('24-hour trailing mean needs enough data and matches CPCB averaging', () => {
+  assert.equal(w.trailMean([1, 2, 3], 2), null);               // too little data -> fall back to hourly
+  assert.equal(w.trailMean(Array(30).fill(10), 29), 10);
+  assert.equal(w.trailMean([...Array(10).fill(null), ...Array(14).fill(20)], 23), null); // only 14 valid values
+  const pm = Array.from({ length: 24 }, (_, k) => (k < 12 ? 20 : 140));                  // mean 80 -> 99/29*19+101 = 166
+  assert.equal(w.eval('cpcb24')(pm, [], 23).i, 166);
+});
+test('bars scale up to 500 so severe days look different from moderate ones', () => {
+  w.eval("state.days = [{d:'2026-12-01',n:24,avg:100,max:100,cavg:100,cmax:100},{d:'2026-12-02',n:24,avg:300,max:300,cavg:400,cmax:400}]; drawForecast()");
+  const [a, b] = [...d.querySelectorAll('#fc i')].map(x => parseFloat(x.style.height));
+  assert.ok(b > a * 2, `heights ${a} vs ${b}`);
 });
