@@ -266,18 +266,21 @@ async function loadAir(quiet){
     const times = d.hourly.time, vals = d.hourly.us_aqi, p25 = d.hourly.pm2_5 || [], p10 = d.hourly.pm10 || [];
     let i0 = Math.max(0, times.indexOf(c.time.slice(0,13) + ':00'));
     state.hours = [];
-    for (let i = i0; i < Math.min(i0 + 24, times.length); i++) if (vals[i] != null) state.hours.push({ h: +times[i].slice(11,13), a: Math.round(vals[i]), c: cpcb(p25[i], p10[i])?.i ?? null, next: times[i].slice(0,10) !== c.time.slice(0,10) });
+    for (let i = i0; i < Math.min(i0 + 24, times.length); i++) if (vals[i] != null) state.hours.push({ h: +times[i].slice(11,13), a: Math.round(vals[i]), p: p25[i] ?? null, c: cpcb(p25[i], p10[i])?.i ?? null, next: times[i].slice(0,10) !== c.time.slice(0,10) });
     const ci = cpcb(c.pm2_5, c.pm10), c24 = cpcb24(p25, p10, i0), cb = c24 || ci; state.air = { aqi: Math.round(c.us_aqi), c: cb ? cb.i : null, dom: cb ? cb.dom : null, cNow: ci ? ci.i : null, avg24: !!c24, pm25avg: trailMean(p25, i0), pm25: c.pm2_5, pm10: c.pm10, no2: c.nitrogen_dioxide, o3: c.ozone, time: c.time };
     state.days = dayStats(times, vals, p25, p10).filter(x => x.d >= c.time.slice(0, 10)); state.fetched = Date.now(); findWindow(); render();
   } catch { if (quiet && state.air) return; showErr('Could not load live air data for this location. Try again in a minute or pick another city.'); $('#cat').textContent = 'No data'; }
 }
 function findWindow(){
+  // Smog is driven by fine particles, and US AQI also includes afternoon ozone, which can hide the cleaner hours.
+  // So hours are ranked by PM2.5 when available (falling back to US AQI), whichever scale is displayed.
   const H = state.hours; let best = null, worst = null;
+  const useP = H.length > 0 && H.every(x => x.p != null), m = x => useP ? x.p : x.a;
   for (let i = 0; i < H.length - 1; i++) {
     if (H[i].h < 6 || H[i].h > 20) continue;
-    const avg = (H[i].a + H[i+1].a) / 2;
-    if (!best || avg < best.avg) best = { i, avg: Math.round(avg), cavg: (H[i].c != null && H[i+1].c != null) ? Math.round((H[i].c + H[i+1].c) / 2) : null, from: H[i].h, to: H[i+1].h + 1, next: H[i].next };
-    if (!worst || H[i].a > worst.a) worst = { a: H[i].a, c: H[i].c, h: H[i].h };
+    const avg = (m(H[i]) + m(H[i+1])) / 2;
+    if (!best || avg < best.m) best = { i, m: avg, avg: Math.round((H[i].a + H[i+1].a) / 2), cavg: (H[i].c != null && H[i+1].c != null) ? Math.round((H[i].c + H[i+1].c) / 2) : null, from: H[i].h, to: H[i+1].h + 1, next: H[i].next };
+    if (!worst || m(H[i]) > worst.m) worst = { m: m(H[i]), a: H[i].a, c: H[i].c, h: H[i].h };
   }
   state.win = best; state.worst = worst;
 }
@@ -319,7 +322,7 @@ function render(){
 function buildPlan(){
   const a = state.air.aqi, p = state.p, w = state.win, wl = w ? winLabel(w) : 'midday', worst = state.worst;
   const sens = p.kids || p.elderly || p.resp || p.pregnant;
-  const cut = w && worst && worst.a > w.avg ? Math.round((1 - w.avg / worst.a) * 100) : 0;
+  const cut = w && worst && worst.m > w.m ? Math.round((1 - w.m / worst.m) * 100) : 0;
   const R = [], I = [], S = [];
   if (a <= 50) R.push(['Air is good. Enjoy time outside', 'No special precautions needed. Ventilate your home freely.', 'Use clean days to air out rooms and do outdoor exercise.']);
   else if (a <= 100) R.push(['Go out as normal, with care if sensitive', sens ? 'People in your household are in sensitive groups. Prefer ' + wl + ' for long outdoor stays.' : 'Fine for most people. Choose ' + wl + ' for long outdoor activities.', cut ? `That window is about ${cut}% cleaner than the worst daytime hour (${hr12(worst.h)}).` : 'Cleaner air means less lung irritation.']);

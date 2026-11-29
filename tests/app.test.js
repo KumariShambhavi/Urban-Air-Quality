@@ -141,3 +141,18 @@ test('bars scale up to 500 so severe days look different from moderate ones', ()
   const [a, b] = [...d.querySelectorAll('#fc i')].map(x => parseFloat(x.style.height));
   assert.ok(b > a * 2, `heights ${a} vs ${b}`);
 });
+
+test('cleanest window follows particles (PM2.5), not ozone-driven US AQI', () => {
+  // evening: US AQI 150 but heavy PM2.5; afternoon: ozone pushes US AQI to 200 but PM2.5 is low
+  const hrs = Array.from({ length: 24 }, (_, k) => { const h = (18 + k) % 24, aft = h >= 11 && h <= 16; return { h, a: aft ? 200 : 150, p: aft ? 40 : 150, c: aft ? 120 : 330, next: k >= 6 }; });
+  w.eval(`state.hours = ${JSON.stringify(hrs)}; findWindow()`);
+  const win = w.eval('state.win'), worst = w.eval('state.worst');
+  assert.ok(win.from >= 11 && win.to <= 17, `window ${win.from}-${win.to}`);
+  assert.equal(win.next, true);
+  assert.ok(worst.m > win.m);
+});
+test('window falls back to US AQI when PM2.5 is missing', () => {
+  const hrs = Array.from({ length: 24 }, (_, k) => { const h = (18 + k) % 24; return { h, a: h === 13 || h === 14 ? 80 : 200, p: null, c: null, next: k >= 6 }; });
+  w.eval(`state.hours = ${JSON.stringify(hrs)}; findWindow()`);
+  assert.equal(w.eval('state.win').from, 13);
+});
