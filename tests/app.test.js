@@ -11,20 +11,23 @@ const hourly = () => { // previous day + 7 forecast days, like past_days=1
     for (let h = 0; h < 24; h++) { time.push(`${day}T${String(h).padStart(2, '0')}:00`); const bad = h < 9 || h > 18;
       us_aqi.push(bad ? 230 : 130); pm2_5.push(bad ? 140 : 70); pm10.push(bad ? 200 : 100); } }
   return { time, us_aqi, pm2_5, pm10 }; };
-let chatMode = 'ok', chatCalls = 0, lastChat = null;
+let chatMode = 'ok', chatCalls = 0, lastChat = null, geoFail = false, boost = 0;
 const J = o => Promise.resolve({ ok: true, json: () => Promise.resolve(o) });
 function mockFetch(url, opts) {
   url = String(url);
-  if (url.includes('air-quality-api')) { const n = url.match(/latitude=([^&]+)/)[1].split(',').length; return n > 1 ? J(Array.from({ length: n }, (_, i) => ({ current: { us_aqi: 90 + i * 15, pm2_5: 30 + i * 10, pm10: 60 + i * 10 } }))) : J({ current: { time: '2026-12-01T14:00', us_aqi: 178, pm2_5: 96, pm10: 150, nitrogen_dioxide: 40, ozone: 30 }, hourly: hourly() }); }
+  if (url.includes('air-quality-api')) { const n = url.match(/latitude=([^&]+)/)[1].split(',').length; return n > 1 ? J(Array.from({ length: n }, (_, i) => ({ current: { us_aqi: 90 + i * 15, pm2_5: 30 + i * 10, pm10: 60 + i * 10 } }))) : J({ current: { time: '2026-12-01T14:00', us_aqi: 178 + boost, pm2_5: 96, pm10: 150, nitrogen_dioxide: 40, ozone: 30 }, hourly: hourly() }); }
+  if (url.includes('nominatim')) return J([{ display_name: 'Bhagalpur, Bihar, India', lat: '25.24', lon: '86.97' }]);
+  if (url.includes('geocoding') && geoFail) return Promise.resolve({ ok: false, status: 429 });
   if (url.includes('geocoding')) return J({ results: [{ name: 'Patna <b>x</b>', admin1: 'Bihar', country: 'India', feature_code: 'PPLA', latitude: 25.6, longitude: 85.1 }] });
-  if (url.includes('/api/chat')) { chatCalls++; try { lastChat = JSON.parse(opts.body); } catch {} return chatMode === 'fail' ? Promise.resolve({ ok: false }) : J({ reply: '- **Stay in**\n- <img src=x onerror=alert(1)>' }); }
+  if (url.includes('/api/chat')) { chatCalls++; try { lastChat = JSON.parse(opts.body); } catch {} if (chatMode === 'stream') { const enc = new TextEncoder(), parts = ['data: {"t":"- **Stay"}\n\n', 'data: {"t":" in** now"}\n\n', 'data: {"done":true}\n\n']; let k = 0; return Promise.resolve({ ok: true, headers: { get: () => 'text/event-stream' }, body: { getReader: () => ({ read: async () => k < parts.length ? { done: false, value: enc.encode(parts[k++]) } : { done: true } }) } }); }
+  return chatMode === 'fail' ? Promise.resolve({ ok: false }) : J({ reply: '- **Stay in**\n- <img src=x onerror=alert(1)>' }); }
   return Promise.reject(new Error('unmocked ' + url));
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
 let w, d; const $ = s => d.querySelector(s);
 
 test.before(async () => {
-  w = new JSDOM(html, { runScripts: 'dangerously', url: 'https://example.com/', pretendToBeVisual: true, beforeParse(win) { win.fetch = mockFetch; win.AbortSignal = AbortSignal; win.HTMLElement.prototype.scrollIntoView = () => {}; } }).window;
+  w = new JSDOM(html, { runScripts: 'dangerously', url: 'https://example.com/', pretendToBeVisual: true, beforeParse(win) { win.TextDecoder = TextDecoder; win.fetch = mockFetch; win.AbortSignal = AbortSignal; win.HTMLElement.prototype.scrollIntoView = () => {}; } }).window;
   d = w.document; await wait(300);
 });
 test.after(() => w.close());
@@ -63,7 +66,8 @@ test('falls back to built-in guidance when AI is down', async () => {
 });
 
 test('assistant fetches live data for another city and offers to switch', async () => {
-  chatMode = 'ok'; $('#msg').value = 'How is the air in Patna?'; $('#send').click(); await wait(400);
+  chatMode = 'ok'; w.eval("setLoc('Delhi', 28.614, 77.209)"); await wait(300);
+  $('#msg').value = 'How is the air in Patna?'; $('#send').click(); await wait(400);
   assert.match(lastChat.context, /OTHER PLACE ASKED ABOUT: Patna/);
   const last = [...d.querySelectorAll('.msg.bot')].pop();
   assert.match(last.querySelector('button').textContent, /Patna/);
@@ -171,4 +175,55 @@ test('page has privacy note, tagline and link-preview tags', () => {
   assert.match(d.querySelector('footer').textContent, /sent to Google Gemini/);
   assert.match(d.querySelector('.tag').textContent, /Breathe smarter/);
   assert.ok(d.querySelector('meta[property="og:title"]'));
+});
+
+test('Search button loads the best match straight away and lists alternatives', async () => {
+  $('#q').value = 'patna'; $('#go').click(); await wait(400);
+  assert.match($('#where').textContent, /Patna/);
+  assert.equal($('#results').classList.contains('hidden'), false);
+  assert.equal($('#sstat').classList.contains('bad'), false);
+});
+test('typing only suggests: no error banner for partial names', async () => {
+  const before = $('#error').classList.contains('hidden');
+  $('#q').value = 'zzzz'; await w.eval("search(false)"); await wait(50);
+  assert.equal($('#error').classList.contains('hidden'), before);
+});
+test('explicit search with no match explains what to do', async () => {
+  w.eval("window.__f = window.fetch; window.fetch = u => String(u).includes('geocoding') ? Promise.resolve({ ok: true, json: async () => ({}) }) : window.__f(u)");
+  $('#q').value = 'qqqqq'; $('#go').click(); await wait(200);
+  assert.match($('#sstat').textContent, /No place found/); assert.ok($('#sstat').classList.contains('bad'));
+  w.eval("window.fetch = window.__f");
+});
+test('falls back to OpenStreetMap when the first geocoder is down', async () => {
+  geoFail = true; $('#q').value = 'bhagalpur'; $('#go').click(); await wait(400); geoFail = false;
+  assert.match($('#where').textContent, /Bhagalpur/); assert.match($('#results').textContent, /Bhagalpur/);
+});
+test('Use my location works and reports permission problems in plain words', async () => {
+  const geo = fn => Object.defineProperty(w.navigator, 'geolocation', { configurable: true, value: { getCurrentPosition: fn } });
+  geo(ok => ok({ coords: { latitude: 25.2419, longitude: 86.9719 } })); $('#geo').click(); await wait(300);
+  assert.equal(w.eval('state.loc.name'), 'Your location'); assert.equal($('#geo').disabled, false);
+  geo((ok, err) => err({ code: 1 })); $('#geo').click(); await wait(50);
+  assert.match($('#sstat').textContent, /blocked/); assert.ok($('#sstat').classList.contains('bad')); assert.equal($('#geo').disabled, false);
+  geo((ok, err) => err({ code: 3 })); $('#geo').click(); await wait(50);
+  assert.match($('#sstat').textContent, /Could not get your location/);
+  Object.defineProperty(w.navigator, 'geolocation', { configurable: true, value: undefined }); $('#geo').click();
+  assert.match($('#sstat').textContent, /cannot share your location/);
+  w.eval("setLoc('Delhi', 28.614, 77.209)"); await wait(300);
+});
+test('assistant answers stream in live and end without the typing cursor', async () => {
+  chatMode = 'stream'; $('#msg').value = 'Any tips for tonight'; $('#send').click(); await wait(400);
+  const last = [...d.querySelectorAll('.msg.bot')].pop();
+  assert.match(last.textContent, /Stay in now/); assert.equal(last.querySelector('.cur'), null); assert.ok(last.querySelector('b'));
+  chatMode = 'ok';
+});
+test('live alert appears when the air category changes during an auto-refresh', async () => {
+  $('#sUS').click(); await wait(50); const before = w.eval('state.air.aqi'); assert.equal(before, 178);
+  boost = 80; await w.eval('loadAir(true)'); boost = 0;
+  assert.ok($('#toast').classList.contains('show')); assert.match($('#toast').textContent, /Very unhealthy/);
+  await w.eval('loadAir(true)'); $('#sIN').click();
+});
+test('voice button stays hidden where speech recognition is unsupported', () => assert.equal($('#mic').hidden, true));
+test('unexpected script errors are shown on the page, not hidden', () => {
+  w.dispatchEvent(new w.ErrorEvent('error', { message: 'boom', filename: '' }));
+  assert.match($('#error').textContent, /Something went wrong \(boom\)/);
 });

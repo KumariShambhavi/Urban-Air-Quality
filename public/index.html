@@ -78,6 +78,14 @@ button{transition:filter .15s,transform .05s}button:hover{filter:brightness(1.12
 .vd b{display:block;font-size:1.05rem;margin-top:3px;line-height:1.3}
 #vdHead{font:800 1.5rem "Bricolage Grotesque",sans-serif;border-left:6px solid var(--band);padding-left:12px;margin:2px 0 4px}
 @media(prefers-reduced-motion:no-preference){.msg{animation:rise .25s ease-out}@keyframes rise{from{opacity:0;transform:translateY(6px)}}}
+#sstat{flex-basis:100%;margin:0;min-height:1.3em}.bad{color:#b3261e;font-weight:700}
+#results small{display:block;color:var(--mute);font-weight:400;font-size:.82rem}
+.hero.loading{opacity:.55;transition:opacity .2s}
+.toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,20px);z-index:30;background:var(--ink);color:#fff;padding:12px 18px;border-radius:10px;max-width:min(92vw,520px);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;font-weight:500}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.cur{display:inline-block;width:8px;height:1.05em;background:var(--accent);vertical-align:-2px;margin-left:2px}
+@media(prefers-reduced-motion:no-preference){.cur{animation:blink 1s steps(2) infinite}@keyframes blink{50%{opacity:0}}#mic.listening{animation:pulse 1s infinite}}
+#mic.listening{background:#b3261e;color:#fff;border-color:#b3261e}
 footer{position:relative;z-index:1;max-width:1080px;margin:26px auto 40px;padding:0 18px;color:var(--mute);font-size:.85rem}
 footer p{margin:4px 0}footer a{color:var(--accent)}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#2f9e5b;margin-right:6px}
@@ -105,6 +113,7 @@ footer p{margin:4px 0}footer a{color:var(--accent)}
     <button id="geo" class="ghost" title="Use my location">Use my location</button>
     <div id="results" class="hidden"></div>
   </div>
+  <div id="sstat" class="note" role="status" aria-live="polite"></div>
 </header>
 <noscript><p style="padding:20px;text-align:center">Clear Air Daily needs JavaScript to show live air quality. Please enable it.</p></noscript>
 <main id="main">
@@ -199,13 +208,14 @@ footer p{margin:4px 0}footer a{color:var(--accent)}
     <h2>Ask the assistant</h2>
     <div class="chips" id="prompts"></div>
     <div id="log" role="log" aria-live="polite" aria-label="Conversation with the assistant"></div>
-    <div class="ask"><input id="msg" type="text" placeholder="e.g. Can my 5-year-old play outside today?" aria-label="Your question"><button id="send">Ask</button></div>
+    <div class="ask"><input id="msg" type="text" placeholder="e.g. Can my 5-year-old play outside today?" aria-label="Your question"><button id="mic" class="ghost" hidden aria-pressed="false" title="Speak your question">Speak</button><button id="send">Ask</button></div>
     <p class="note">General guidance, not medical advice. Numbers are estimates based on public emission factors and rules of thumb. Air data: Open-Meteo (CAMS model), updated hourly.</p>
   </section>
 </main>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 <footer>
   <p><b>Data:</b> Open-Meteo (Copernicus CAMS model). <b>AI:</b> Google Gemini. Guidance only, not medical advice. For symptoms, follow your doctor's advice.</p>
-  <p><b>Privacy:</b> your city, household choices and questions are sent to Google Gemini to answer them. This app stores nothing on a server; your choices stay in your own browser.</p>
+  <p><b>Privacy:</b> your city, household choices and questions are sent to Google Gemini to answer them. City search text goes to Open-Meteo (or OpenStreetMap as a backup). If you use the Speak button, your browser's speech service turns your voice into text. This app stores nothing on a server; your choices stay in your own browser.</p>
 </footer>
 
 <script>
@@ -261,29 +271,53 @@ let chat = [];
 
 // ---------- location ----------
 function showErr(t){ const e = $('#error'); e.textContent = t; e.classList.toggle('hidden', !t); }
-async function search(){
-  const q = $('#q').value.trim(); if (!q) return;
+let searchSeq = 0;
+function sstat(t, bad){ const e = $('#sstat'); e.textContent = t || ''; e.className = 'note' + (bad ? ' bad' : ''); }
+// Open-Meteo first; OpenStreetMap as a backup if it is unreachable or rate-limited.
+async function geocode(q){
   try {
-    const d = await jget(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=5&language=en`); const box = $('#results');
-    if (!d.results?.length) { showErr('No city found for that name. Check the spelling or try a larger nearby city.'); return; }
-    showErr(''); box.innerHTML = d.results.map((c,i) => `<button data-i="${i}">${esc(c.name)}, ${esc(c.admin1 || '')} ${esc(c.country || '')}</button>`).join('');
-    box.classList.remove('hidden');
-    box.onclick = e => { const b = e.target.closest('button'); if (!b) return; const c = d.results[b.dataset.i]; box.classList.add('hidden'); setLoc(c.name, c.latitude, c.longitude); };
-  } catch { showErr('City search failed. Check your connection or pick a quick city above.'); }
+    const d = await jget(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=6&language=en`);
+    return (d.results || []).map(c => ({ name: c.name, area: [c.admin1, c.country].filter(Boolean).join(', '), lat: c.latitude, lon: c.longitude }));
+  } catch {
+    const d = await jget(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=jsonv2&limit=6&accept-language=en`);
+    return (Array.isArray(d) ? d : []).map(c => { const parts = String(c.display_name || '').split(','); return { name: parts[0].trim(), area: parts.slice(1, 3).join(',').trim(), lat: +c.lat, lon: +c.lon }; }).filter(c => c.name && isFinite(c.lat) && isFinite(c.lon));
+  }
 }
+// explicit = Search button / Enter: loads the best match straight away. Typing only suggests.
+async function search(explicit){
+  const q = $('#q').value.trim(); if (q.length < 2) return;
+  const mine = ++searchSeq; if (explicit) sstat('Searching...');
+  let list;
+  try { list = await geocode(q); }
+  catch { if (mine === searchSeq && explicit) sstat('City search is not reachable right now. Check your connection, or tap one of the cities below.', true); return; }
+  if (mine !== searchSeq) return;                       // a newer search replaced this one
+  const box = $('#results');
+  if (!list.length) { box.classList.add('hidden'); if (explicit) sstat(`No place found for "${q}". Check the spelling or try a bigger nearby city.`, true); return; }
+  box.innerHTML = list.map((c, i) => `<button data-i="${i}">${esc(c.name)}<small>${esc(c.area)}</small></button>`).join('');
+  box.classList.remove('hidden');
+  box.onclick = e => { const b = e.target.closest('button'); if (!b) return; box.classList.add('hidden'); pick(list[b.dataset.i]); };
+  if (explicit) { pick(list[0]); if (list.length > 1) sstat(`Showing ${list[0].name}. Wrong place? Choose another match below the search box.`); }
+}
+function pick(c){ sstat(`Loading ${c.name}...`); setLoc(c.name, +(+c.lat).toFixed(3), +(+c.lon).toFixed(3)); }
 function setLoc(name, lat, lon){ state.loc = { name, lat, lon }; store.set('loc', state.loc); loadAir(); }
-$('#go').onclick = search; $('#q').onkeydown = e => { if (e.key === 'Enter') search(); };
-let sug; $('#q').oninput = () => { clearTimeout(sug); if ($('#q').value.trim().length >= 3) sug = setTimeout(search, 450); };
+let sug;
+$('#go').onclick = () => search(true);
+$('#q').onkeydown = e => { if (e.key === 'Enter') { clearTimeout(sug); search(true); } };
+$('#q').oninput = () => { clearTimeout(sug); if ($('#q').value.trim().length >= 3) sug = setTimeout(() => search(false), 450); else $('#results').classList.add('hidden'); };
 $('#geo').onclick = () => {
-  if (!navigator.geolocation) return showErr('Your browser does not support location. Search for your city instead.');
-  navigator.geolocation.getCurrentPosition(p => setLoc('Your location', +p.coords.latitude.toFixed(3), +p.coords.longitude.toFixed(3)),
-    () => showErr('Location permission was denied. Search for your city instead.'), { timeout: 10000 });
+  if (!navigator.geolocation) return sstat('Your browser cannot share your location. Search for your city instead.', true);
+  const btn = $('#geo'); btn.disabled = true; sstat('Finding your location... allow the permission prompt if you see one.');
+  navigator.geolocation.getCurrentPosition(
+    p => { btn.disabled = false; pick({ name: 'Your location', lat: p.coords.latitude, lon: p.coords.longitude }); },
+    err => { btn.disabled = false; sstat(err && err.code === 1 ? 'Location is blocked for this site. Tap the lock icon next to the web address, allow Location, then try again, or search for your city.' : 'Could not get your location. Search for your city instead.', true); },
+    { timeout: 12000, maximumAge: 300000 });
 };
 $('#quick').innerHTML = CITIES.map(c => `<button class="ghost" data-c="${c[0]}">${c[0]}</button>`).join('');
 $('#quick').onclick = e => { const c = CITIES.find(x => x[0] === e.target.dataset.c); if (c) setLoc(...c); };
 
 // ---------- air data ----------
 async function loadAir(quiet){
+  const prevI = state.air ? info({ a: state.air.aqi, c: state.air.c }) : null; if (!quiet || !state.air) $('#hero').classList.add('loading');
   const { lat, lon, name } = state.loc; showErr('');
   if (!quiet || !state.air) $('#cat').textContent = 'Loading...';
   try {
@@ -295,8 +329,9 @@ async function loadAir(quiet){
     state.hours = [];
     for (let i = i0; i < Math.min(i0 + 24, times.length); i++) if (vals[i] != null) state.hours.push({ h: +times[i].slice(11,13), a: Math.round(vals[i]), p: p25[i] ?? null, c: cpcb(p25[i], p10[i])?.i ?? null, next: times[i].slice(0,10) !== c.time.slice(0,10) });
     const ci = cpcb(c.pm2_5, c.pm10), c24 = cpcb24(p25, p10, i0), cb = c24 || ci; state.air = { aqi: Math.round(c.us_aqi), c: cb ? cb.i : null, dom: cb ? cb.dom : null, cNow: ci ? ci.i : null, avg24: !!c24, pm25avg: trailMean(p25, i0), pm25: c.pm2_5, pm10: c.pm10, no2: c.nitrogen_dioxide, o3: c.ozone, time: c.time };
-    state.days = dayStats(times, vals, p25, p10).filter(x => x.d >= c.time.slice(0, 10)); state.fetched = Date.now(); findWindow(); render();
-  } catch { if (quiet && state.air) return; showErr('Could not load live air data for this location. Try again in a minute or pick another city.'); $('#cat').textContent = 'No data'; }
+    state.days = dayStats(times, vals, p25, p10).filter(x => x.d >= c.time.slice(0, 10)); state.fetched = Date.now(); findWindow(); render(); $('#hero').classList.remove('loading'); sstat('');
+    const nI = info({ a: state.air.aqi, c: state.air.c }); if (quiet && prevI && prevI.b[1] !== nI.b[1]) toast(`Air quality just changed in ${state.loc.name}: now ${nI.b[1]} (${nI.s} ${nI.v}).`);
+  } catch { $('#hero').classList.remove('loading'); if (quiet && state.air) return; sstat(''); showErr('Could not load live air data for this location. Try again in a minute or pick another city.'); $('#cat').textContent = 'No data'; }
 }
 function findWindow(){
   // Smog is driven by fine particles, and US AQI also includes afternoon ozone, which can hide the cleaner hours.
@@ -468,17 +503,38 @@ function attachSwitch(el, p){
 }
 const offlineBase = offline;
 offline = (q, p) => (p ? `- ${p.name}: ${disp({ a: p.aqi, c: p.c })} (${info({ a: p.aqi, c: p.c }).b[1]}), PM2.5 ${Math.round(p.pm25 ?? 0)} µg/m³ right now.\n` : '') + offlineBase(q);
+const paint = (el, text, live) => { el.innerHTML = md(text) + (live ? '<span class="cur" aria-hidden="true"></span>' : ''); $('#log').scrollTop = 1e6; };
 let busy = false;
 async function ask(text, mode){
   text = text.trim(); if (!text || busy) return; busy = true; $('#msg').value = ''; addMsg('user', text);
-  chat.push({ role: 'user', text }); const wait = addMsg('bot', 'Thinking... (can take up to 20 seconds)'); const place = await placeIntent(text);
+  chat.push({ role: 'user', text }); const wait = addMsg('bot', 'Thinking...'); const place = await placeIntent(text); let acc = '';
   try {
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 55000);
-    const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctl.signal, body: JSON.stringify({ messages: chat.slice(-8), context: context() + placeCtx(place), mode }) });
-    clearTimeout(t); if (!r.ok) { let j = {}; try { j = await r.json(); } catch {} throw Object.assign(j, { status: r.status }); } const d = await r.json(); if (!d.reply) throw {};
-    wait.remove(); attachSwitch(addMsg('bot', d.reply, d.truncated ? 'This answer was cut short. Type "continue" to get the rest.' : ''), place); chat.push({ role: 'model', text: d.reply });
+    const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctl.signal, body: JSON.stringify({ messages: chat.slice(-8), context: context() + placeCtx(place), mode, stream: true }) });
+    clearTimeout(t);
+    if (!r.ok) { let j = {}; try { j = await r.json(); } catch {} throw Object.assign(j, { status: r.status }); }
+    const ct = (r.headers && r.headers.get && r.headers.get('content-type')) || ''; let truncated = false;
+    if (ct.includes('text/event-stream') && r.body && r.body.getReader) {       // words appear as they are written
+      const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+      for (;;) {
+        const { done, value } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true }); let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const line = buf.slice(0, i).split('\n').find(l => l.startsWith('data:')); buf = buf.slice(i + 2); if (!line) continue;
+          let j; try { j = JSON.parse(line.slice(5)); } catch { continue; }
+          if (j.t) { acc += j.t; paint(wait, acc, true); }
+          if (j.done) truncated = !!j.truncated;
+          if (j.error) throw { error: 'interrupted' };
+        }
+      }
+      if (!acc) throw {};
+    } else { const d = await r.json(); if (!d.reply) throw {}; acc = d.reply; truncated = !!d.truncated; }
+    paint(wait, acc, false);
+    if (truncated) wait.insertAdjacentHTML('beforeend', '<div class="note">This answer was cut short. Type "continue" to get the rest.</div>');
+    attachSwitch(wait, place); chat.push({ role: 'model', text: acc });
   } catch (e) {
     if (e && e.error === 'off_topic') { wait.remove(); addMsg('bot', 'I can only help with air quality, your family\'s health, and home or commute choices. Try asking about one of those.'); chat.pop(); return; }
+    if (acc) { paint(wait, acc, false); wait.insertAdjacentHTML('beforeend', '<div class="note">The connection dropped, so this answer may be incomplete. Ask again for the full answer.</div>'); chat.push({ role: 'model', text: acc }); return; }
     const o = offline(text, place); wait.remove(); attachSwitch(addMsg('bot', o, 'Basic guidance mode. ' + reason(e)), place); chat.push({ role: 'model', text: o });
   } finally { busy = false; }
 }
@@ -561,6 +617,21 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
 drawScore(); loadBoard();
 
 document.addEventListener('click', e => { if (!e.target.closest('.search')) $('#results').classList.add('hidden'); });
+let toastT; function toast(m){ const el = $('#toast'); el.textContent = m; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 8000); }
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (SR) {                                    // voice input where the browser supports it (e.g. Chrome)
+  const mic = $('#mic'); mic.hidden = false; let rec = null;
+  mic.onclick = () => {
+    if (rec) { rec.stop(); return; }
+    rec = new SR(); rec.lang = 'en-IN'; rec.interimResults = true; let heard = '';
+    rec.onresult = ev => { heard = [...ev.results].map(r => r[0].transcript).join(' '); $('#msg').value = heard; };
+    rec.onerror = ev => toast(ev.error === 'not-allowed' ? 'The microphone is blocked for this site. Allow it in your browser settings, or type your question.' : "I couldn't hear you. Please try again or type your question.");
+    rec.onend = () => { mic.classList.remove('listening'); mic.setAttribute('aria-pressed', 'false'); rec = null; if (heard.trim()) ask(heard); };
+    mic.classList.add('listening'); mic.setAttribute('aria-pressed', 'true'); try { rec.start(); } catch { rec = null; mic.classList.remove('listening'); }
+  };
+}
+// If anything unexpected breaks, say so on the page instead of failing silently.
+window.addEventListener('error', e => { if (/ResizeObserver/.test(e.message || '') || (e.filename && !e.filename.startsWith(location.origin))) return; showErr('Something went wrong (' + (e.message || 'unknown error') + '). Reload the page. If it keeps happening, please report this message.'); });
 if (state.loc) loadAir(); else setLoc('Delhi', 28.614, 77.209); // show something live immediately
 </script>
 </body>

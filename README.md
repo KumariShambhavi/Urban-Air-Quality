@@ -10,7 +10,9 @@ An urban air quality assistant for families and communities facing winter smog. 
 - **Cleanest hours** for the next 24 hours (ranked by PM2.5) and a multi-day smog outlook with alerts.
 - **Live ranking of 12 Indian cities.**
 - **Household plan** (children, elders, asthma, pregnancy, commute, cooking, heating). Every tip states its direct impact.
-- **AI assistant (Google Gemini):** answers with live data, can look up any other city, and builds a time-by-time day plan. Built-in rules answer if the AI is unavailable.
+- **Real-time AI assistant (Google Gemini):** replies stream in word by word, with voice input (Speak button, where the browser supports it). It answers with live data, can look up any other city, and builds a time-by-time day plan. Built-in rules answer if the AI is unavailable.
+- **Live alerts:** a notice appears if the air category changes while the page is open.
+- **Search that always gives feedback:** Search loads the best match at once and lists alternatives; if the first geocoder is down, OpenStreetMap is used as a backup. "Use my location" explains permission problems in plain words.
 - **CO2 "switch" calculator** and a **Clean Air Score** with streaks.
 
 ## How it works
@@ -32,7 +34,7 @@ See [SECURITY.md](SECURITY.md). Highlights: no secrets in the repo, same-site-on
 npm install
 npm test
 ```
-40 automated tests cover the serverless function (validation, model discovery and fallback, rate limits, origin and topic checks), the health endpoint, CPCB maths at every breakpoint, the 24-hour averaging, window selection, scale toggle, XSS escaping and the offline fallback.
+54 automated tests cover the serverless function (validation, model discovery and fallback, rate limits, origin and topic checks), the health endpoint, CPCB maths at every breakpoint, the 24-hour averaging, window selection, scale toggle, XSS escaping and the offline fallback, streaming replies, search and location flows, voice input and live alerts.
 
 ## Honest limits
 - Air data is a **model forecast** (Copernicus CAMS, about 45 km grid, 3-hourly steps interpolated hourly), not a street-level measurement. Check your local CPCB station for the official reading.

@@ -39,26 +39,62 @@ function thinkingFor(model) {
   return null;
 }
 
-async function callGemini(model, key, system, contents, ms, withThinking) {
+async function gemini(model, key, system, contents, ms, withThinking, stream) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
+  let keepTimer = false;
   try {
     const generationConfig = { temperature: 0.6, maxOutputTokens: 4096 };
     const th = withThinking ? thinkingFor(model) : null;
     if (th) generationConfig.thinkingConfig = th;
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:${stream ? 'streamGenerateContent?alt=sse' : 'generateContent'}`;
+    const r = await fetch(url, {
       method: 'POST', signal: ctrl.signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({ system_instruction: { parts: [{ text: system }] }, contents, generationConfig })
     });
     if (!r.ok) return { status: r.status, usedThinking: !!th };
+    if (stream) { keepTimer = true; return { status: 200, r, ctrl, timer }; }
     const data = await r.json();
     const cand = data.candidates?.[0];
     const reply = (cand?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('').trim();
     return reply ? { status: 200, reply, truncated: cand?.finishReason === 'MAX_TOKENS' } : { status: 'empty' };
   } catch (e) {
     return { status: e.name === 'AbortError' ? 'timeout' : 'network' };
-  } finally { clearTimeout(timer); }
+  } finally { if (!keepTimer) clearTimeout(timer); }
+}
+
+// Relays Gemini's server-sent events to the browser as {t: "text piece"} events. Returns true if anything was streamed.
+async function pipeStream({ r, ctrl, timer }, res, model) {
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let buf = '', started = false, truncated = false;
+  const begin = () => { if (!started) { res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' }); started = true; } };
+  if (res.on) res.on('close', () => ctrl.abort());   // visitor left: stop spending quota
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line.startsWith('data:')) continue;
+        let j; try { j = JSON.parse(line.slice(5)); } catch { continue; }
+        const cand = j.candidates && j.candidates[0];
+        const t = ((cand && cand.content && cand.content.parts) || []).filter(p => !p.thought).map(p => p.text || '').join('');
+        if (t) { begin(); res.write('data: ' + JSON.stringify({ t }) + '\n\n'); }
+        if (cand && cand.finishReason === 'MAX_TOKENS') truncated = true;
+      }
+    }
+  } catch {
+    clearTimeout(timer);
+    if (!started) return false;
+    res.write('data: ' + JSON.stringify({ error: 'interrupted' }) + '\n\n'); res.end(); return true;
+  }
+  clearTimeout(timer);
+  if (!started) return false;
+  res.write('data: ' + JSON.stringify({ done: true, model, truncated }) + '\n\n'); res.end();
+  return true;
 }
 
 module.exports = async (req, res) => {
@@ -97,11 +133,16 @@ module.exports = async (req, res) => {
   const deadline = Date.now() + 50000; // stay inside the 60s function limit
   const tried = [];
   const { models } = await getModels(key);
+  const wantStream = body.stream === true;
   for (const model of models) {
     for (const withThinking of [true, false]) {
       const left = deadline - Date.now();
       if (left < 3000) return res.status(502).json({ error: 'ai_unavailable', detail: tried });
-      const r = await callGemini(model, key, system, contents, Math.min(25000, left), withThinking);
+      let r = await gemini(model, key, system, contents, Math.min(wantStream ? 45000 : 25000, left), withThinking, wantStream);
+      if (wantStream && r.status === 200) {
+        if (await pipeStream(r, res, model)) { markGood(model); return; }
+        r = { status: 'empty' };
+      }
       if (r.reply) { markGood(model); return res.status(200).json({ reply: r.reply, model, truncated: !!r.truncated }); }
       console.error('Gemini', model, r.status);
       // only a 400 caused by our thinking setting is worth retrying on the same model

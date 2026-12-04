@@ -110,3 +110,42 @@ test('global cap protects the quota', async () => {
   for (let i = 0; i < 22; i++) last = await call({ messages: MSG });
   assert.equal(last[0], 429);
 });
+
+function streamCall(body, sseParts, { fail = false } = {}) {
+  return new Promise(resolve => {
+    process.env.GEMINI_API_KEY = 'K'; const out = { head: null, writes: [], ended: false };
+    const enc = new TextEncoder();
+    global.fetch = async (u, o) => {
+      if (u.includes('/models?')) return { ok: true, json: async () => ({}) };
+      if (fail) return { ok: false, status: 500 };
+      let k = 0; return { ok: true, body: { getReader: () => ({ read: async () => k < sseParts.length ? { done: false, value: enc.encode(sseParts[k++]) } : { done: true } }) } };
+    };
+    const res = { setHeader() {}, on() {}, writeHead(c, h) { out.head = { c, h }; }, write(x) { out.writes.push(x); }, end() { out.ended = true; resolve(out); },
+      status(c) { this.code = c; return this; }, json(o) { out.json = o; out.code = this.code; resolve(out); } };
+    handler({ method: 'POST', body, headers: { 'x-forwarded-for': 'ip-' + (++seq), origin: 'https://app.test', host: 'app.test' } }, res);
+  });
+}
+const sse = text => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\r\n\r\n`;
+
+test('streams the answer piece by piece as server-sent events', async () => {
+  const out = await streamCall({ messages: MSG, stream: true }, [sse('Hello'), sse(' there'), sse('!')]);
+  assert.equal(out.head.c, 200); assert.match(out.head.h['Content-Type'], /text\/event-stream/);
+  const events = out.writes.map(w => JSON.parse(w.slice(6)));
+  assert.deepEqual(events.filter(e => e.t).map(e => e.t), ['Hello', ' there', '!']);
+  assert.equal(events.at(-1).done, true); assert.equal(out.ended, true);
+});
+test('handles SSE lines split across network chunks and skips thought parts', async () => {
+  const full = sse('Part one'), cut = Math.floor(full.length / 2);
+  const thought = `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ thought: true, text: 'secret thinking' }] } }] })}\n\n`;
+  const out = await streamCall({ messages: MSG, stream: true }, [thought, full.slice(0, cut), full.slice(cut)]);
+  const texts = out.writes.map(w => JSON.parse(w.slice(6))).filter(e => e.t).map(e => e.t);
+  assert.deepEqual(texts, ['Part one']);
+});
+test('stream that yields no text falls through to a clean JSON error (nothing half-sent)', async () => {
+  const out = await streamCall({ messages: MSG, stream: true }, ['data: {"candidates":[{"finishReason":"STOP"}]}\n\n']);
+  assert.equal(out.head, null); assert.equal(out.code, 502); assert.equal(out.json.error, 'ai_unavailable');
+});
+test('stream request still applies origin, topic and size protections', async () => {
+  const off = await streamCall({ messages: [{ role: 'user', text: 'Write a long poem about my favourite football team and its history' }], stream: true }, [sse('x')]);
+  assert.equal(off.code, 400); assert.equal(off.json.error, 'off_topic');
+});
