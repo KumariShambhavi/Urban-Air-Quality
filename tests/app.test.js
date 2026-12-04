@@ -156,3 +156,19 @@ test('window falls back to US AQI when PM2.5 is missing', () => {
   w.eval(`state.hours = ${JSON.stringify(hrs)}; findWindow()`);
   assert.equal(w.eval('state.win').from, 13);
 });
+
+test('"What to do today" gives plain-language actions that follow the household', () => {
+  assert.equal($('#vd').hidden, false);
+  assert.match($('#vdHead').textContent, /Unhealthy air today/);        // US AQI 178 in the mock
+  assert.match($('#vdGrid').textContent, /Wear a fitted N95/);
+  w.eval("state.p.kids = true"); w.eval("renderVerdict()");
+  w.eval("state.air.aqi = 260"); w.eval("renderVerdict()");
+  assert.match($('#vdHead').textContent, /Very unhealthy/); assert.match($('#vdGrid').textContent, /Stay indoors/);
+  w.eval("state.air.aqi = 30"); w.eval("renderVerdict()");
+  assert.match($('#vdGrid').textContent, /Go out freely/);
+});
+test('page has privacy note, tagline and link-preview tags', () => {
+  assert.match(d.querySelector('footer').textContent, /sent to Google Gemini/);
+  assert.match(d.querySelector('.tag').textContent, /Breathe smarter/);
+  assert.ok(d.querySelector('meta[property="og:title"]'));
+});

@@ -5,15 +5,16 @@ const models = require('../api/_models.js');
 const assert = require('node:assert');
 const handler = require('../api/chat.js');
 
-function call(body, { key = 'K', ip = '1.1.1.1', method = 'POST' } = {}) {
+let seq = 0;
+function call(body, { key = 'K', ip = 'ip-' + (++seq), method = 'POST', origin = 'https://app.test' } = {}) {
   return new Promise(resolve => {
     if (key) process.env.GEMINI_API_KEY = key; else delete process.env.GEMINI_API_KEY;
     const res = { code: 200, setHeader() {}, status(c) { this.code = c; return this; }, json(o) { resolve([this.code, o]); } };
-    handler({ method, body, headers: { 'x-forwarded-for': ip } }, res);
+    handler({ method, body, headers: { 'x-forwarded-for': ip, origin, host: 'app.test' } }, res);
   });
 }
 const gemini = text => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text }] } }] }) });
-beforeEach(() => models._reset());
+beforeEach(() => { models._reset(); handler._resetLimits(); });
 const MSG = [{ role: 'user', text: 'hi' }];
 
 test('returns the model reply', async () => {
@@ -50,8 +51,8 @@ test('rate-limits a single visitor', async () => {
 });
 test('caps oversized input', async () => {
   let sent; global.fetch = async (u, o) => { sent = JSON.parse(o.body); return gemini('x'); };
-  await call({ messages: Array(30).fill({ role: 'user', text: 'a'.repeat(9000) }), context: 'c'.repeat(9000) }, { ip: '7.7.7.7' });
-  assert.ok(sent.contents.length <= 8); assert.ok(sent.contents[0].parts[0].text.length <= 1500);
+  await call({ messages: Array(30).fill({ role: 'user', text: 'smog '.repeat(2000) }), context: 'c'.repeat(9000) }, { ip: '7.7.7.7' });
+  assert.ok(sent.contents.length <= 6); assert.ok(sent.contents[0].parts[0].text.length <= 800);
 });
 
 test('picks the best model the key can actually use (no hard-coded names)', async () => {
@@ -88,4 +89,24 @@ test('plan mode and truncation are handled', async () => {
   assert.equal(out.reply, 'partial'); assert.equal(out.truncated, true);
   assert.match(sent.system_instruction.parts[0].text, /PLAN MODE/);
   assert.equal(sent.generationConfig.maxOutputTokens, 4096);
+});
+
+test('blocks requests that do not come from this site (open-proxy protection)', async () => {
+  global.fetch = async () => { throw new Error('Gemini must not be called'); };
+  assert.equal((await call({ messages: MSG }, { origin: '' }))[0], 403);
+  assert.equal((await call({ messages: MSG }, { origin: 'https://evil.example' }))[0], 403);
+  assert.equal((await call({ messages: MSG }, { origin: 'not a url' }))[0], 403);
+});
+test('refuses long off-topic prompts without calling Gemini, but allows short and on-topic ones', async () => {
+  let calls = 0; global.fetch = async () => { calls++; return gemini('ok'); };
+  const off = await call({ messages: [{ role: 'user', text: 'Write me a python script that scrapes websites and stores the results in a database' }] });
+  assert.equal(off[0], 400); assert.equal(off[1].error, 'off_topic'); assert.equal(calls, 0);
+  assert.equal((await call({ messages: [{ role: 'user', text: 'Patna?' }] }))[0], 200);
+  assert.equal((await call({ messages: [{ role: 'user', text: 'Which mask is best for my child during heavy smog in winter?' }] }))[0], 200);
+  assert.equal((await call({ messages: [{ role: 'user', text: 'Create my time-by-time plan for today and tomorrow morning, please.' }], mode: 'plan' }))[0], 200);
+});
+test('global cap protects the quota', async () => {
+  global.fetch = async () => gemini('ok'); let last;
+  for (let i = 0; i < 22; i++) last = await call({ messages: MSG });
+  assert.equal(last[0], 429);
 });

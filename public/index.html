@@ -6,6 +6,11 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%230f5f6b'/%3E%3C/svg%3E">
 <title>Clear Air Daily: urban air quality assistant</title>
 <meta name="description" content="Live AQI, a daily low-exposure routine, indoor air hacks and an AI assistant for families facing winter smog.">
+<meta name="theme-color" content="#0f5f6b">
+<meta property="og:title" content="Clear Air Daily: is your city's air safe today?">
+<meta property="og:description" content="Live air quality in India's CPCB scale, the cleanest hours to step out, a plan for your household and an AI assistant.">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Figtree:wght@400;500;700&display=swap" rel="stylesheet">
@@ -64,6 +69,17 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:10px 0 0}
 .seg button{background:var(--card);color:var(--ink);border:0;border-radius:0;font-weight:500}
 .seg button[aria-pressed=true]{background:var(--ink);color:#fff;font-weight:700}
+.tag{color:var(--mute);font-size:.88rem;margin-top:2px}
+.panel{box-shadow:0 1px 2px #1c2a3114,0 8px 24px -16px #1c2a3140}
+button{transition:filter .15s,transform .05s}button:hover{filter:brightness(1.12)}button:active{transform:translateY(1px)}
+.vd{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:10px}
+.vd div{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fff9}
+.vd small{display:block;color:var(--mute);font-weight:700;letter-spacing:.04em;text-transform:uppercase;font-size:.72rem}
+.vd b{display:block;font-size:1.05rem;margin-top:3px;line-height:1.3}
+#vdHead{font:800 1.5rem "Bricolage Grotesque",sans-serif;border-left:6px solid var(--band);padding-left:12px;margin:2px 0 4px}
+@media(prefers-reduced-motion:no-preference){.msg{animation:rise .25s ease-out}@keyframes rise{from{opacity:0;transform:translateY(6px)}}}
+footer{position:relative;z-index:1;max-width:1080px;margin:26px auto 40px;padding:0 18px;color:var(--mute);font-size:.85rem}
+footer p{margin:4px 0}footer a{color:var(--accent)}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#2f9e5b;margin-right:6px}
 @media(prefers-reduced-motion:no-preference){.dot{animation:pulse 1.6s infinite}}
 @keyframes pulse{50%{opacity:.25}}
@@ -75,14 +91,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .acts label{display:flex;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
 .acts input{width:20px;height:20px}
 .hd{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}.hd h2{margin:0}
-@media(max-width:760px){.hero,.cols{grid-template-columns:1fr}}
+@media(max-width:760px){.hero,.cols,.vd{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
 <a href="#main" class="skip">Skip to content</a>
 <header>
-  <div class="brand">Clear Air Daily</div>
+  <div><div class="brand">Clear Air Daily</div><div class="tag">Breathe smarter this winter</div></div>
   <div class="search">
     <input id="q" type="text" placeholder="Search your city" aria-label="Search your city" autocomplete="off">
     <button id="go">Search</button>
@@ -90,6 +106,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
     <div id="results" class="hidden"></div>
   </div>
 </header>
+<noscript><p style="padding:20px;text-align:center">Clear Air Daily needs JavaScript to show live air quality. Please enable it.</p></noscript>
 <main id="main">
   <div class="chips" id="quick"></div>
   <div id="error" class="err hidden" role="alert"></div>
@@ -106,6 +123,12 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
       <div class="meta" id="alt" style="margin-top:8px;font-weight:700"></div>
       <div class="note" id="scaleNote"></div>
     </div>
+  </section>
+
+  <section class="panel" id="vd" hidden aria-label="What to do today">
+    <h2>What to do today</h2>
+    <div id="vdHead"></div>
+    <div class="vd" id="vdGrid"></div>
   </section>
 
   <section class="panel" id="timeline" hidden>
@@ -180,6 +203,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
     <p class="note">General guidance, not medical advice. Numbers are estimates based on public emission factors and rules of thumb. Air data: Open-Meteo (CAMS model), updated hourly.</p>
   </section>
 </main>
+<footer>
+  <p><b>Data:</b> Open-Meteo (Copernicus CAMS model). <b>AI:</b> Google Gemini. Guidance only, not medical advice. For symptoms, follow your doctor's advice.</p>
+  <p><b>Privacy:</b> your city, household choices and questions are sent to Google Gemini to answer them. This app stores nothing on a server; your choices stay in your own browser.</p>
+</footer>
 
 <script>
 const $ = s => document.querySelector(s);
@@ -373,7 +400,7 @@ function calc(){
 // ---------- profile ----------
 ['kids','elderly','resp','pregnant','exercise','purifier'].forEach(k => { const el = $('#' + k); el.checked = state.p[k]; el.onchange = () => { state.p[k] = el.checked; saveP(); }; });
 ['commute','cooking','heating'].forEach(k => { const el = $('#' + k); el.value = state.p[k]; el.onchange = () => { state.p[k] = el.value; saveP(); }; });
-function saveP(){ store.set('profile', state.p); if (state.air) renderPlan(); }
+function saveP(){ store.set('profile', state.p); if (state.air) { renderPlan(); renderVerdict(); } }
 
 // ---------- assistant ----------
 function md(t){
@@ -407,6 +434,7 @@ var offline = function offline(q){
 function reason(e){
   if (!e) return 'The AI did not respond.';
   if (e.name === 'AbortError') return 'The AI took too long to answer.';
+  if (e.error === 'forbidden') return 'The request was blocked. Reload the page and try again.';
   if (e.error === 'missing_key') return 'The server has no GEMINI_API_KEY yet.';
   if (e.error === 'rate_limited' || e.error === 'busy') return 'Too many questions at once. Try again in a minute.';
   if (e.status === 404) return 'The AI endpoint was not found on this deployment.';
@@ -450,6 +478,7 @@ async function ask(text, mode){
     clearTimeout(t); if (!r.ok) { let j = {}; try { j = await r.json(); } catch {} throw Object.assign(j, { status: r.status }); } const d = await r.json(); if (!d.reply) throw {};
     wait.remove(); attachSwitch(addMsg('bot', d.reply, d.truncated ? 'This answer was cut short. Type "continue" to get the rest.' : ''), place); chat.push({ role: 'model', text: d.reply });
   } catch (e) {
+    if (e && e.error === 'off_topic') { wait.remove(); addMsg('bot', 'I can only help with air quality, your family\'s health, and home or commute choices. Try asking about one of those.'); chat.pop(); return; }
     const o = offline(text, place); wait.remove(); attachSwitch(addMsg('bot', o, 'Basic guidance mode. ' + reason(e)), place); chat.push({ role: 'model', text: o });
   } finally { busy = false; }
 }
@@ -509,7 +538,19 @@ function drawScore(){
   $('#scoreTxt').textContent = `Score ${n}/6${streak ? ` · ${streak}-day streak (4+ a day keeps it going)` : ' · tick 4 or more a day to start a streak'}${co2 ? ` · your transit trip avoided about ${co2} kg CO₂ versus a solo car` : ''}`;
 }
 $('#acts').onchange = e => { const all = store.get('score', {}), t = all[today()] || Array(6).fill(false); t[+e.target.dataset.i] = e.target.checked; all[today()] = t; store.set('score', all); drawScore(); };
-function renderExtra(){ drawForecast(); drawScore(); state.board ? drawBoard() : loadBoard(); }
+function renderVerdict(){
+  if (!state.air) return;
+  const a = state.air.aqi, p = state.p, sens = p.kids || p.elderly || p.resp || p.pregnant, wl = state.win ? winLabel(state.win) : 'midday';
+  let head, out, mask, win;
+  if (a <= 50) { head = 'Air is good today'; out = 'Go out freely'; mask = 'Not needed'; win = 'Open windows'; }
+  else if (a <= 100) { head = 'Air is acceptable'; out = sens ? 'Fine, but keep it shorter for sensitive family members' : 'Fine for most people'; mask = 'Not needed'; win = 'Open windows, avoid rush hour'; }
+  else if (a <= 150) { head = 'Take care today'; out = (sens ? 'Keep it short, best ' : 'Fine, best ') + wl; mask = sens ? 'N95 advised' : 'Optional'; win = 'Air the rooms briefly around ' + wl; }
+  else if (a <= 200) { head = 'Unhealthy air today'; out = 'Limit time outside, best ' + wl; mask = 'Wear a fitted N95'; win = 'Keep closed, air once around ' + wl; }
+  else { head = 'Very unhealthy air today'; out = sens ? 'Stay indoors, go out only if essential' : 'Skip outdoor exercise, keep trips short'; mask = 'Fitted N95 outside'; win = 'Keep closed, air once around ' + wl; }
+  $('#vd').hidden = false; $('#vdHead').textContent = head;
+  $('#vdGrid').innerHTML = [['Outdoors', out], ['Mask', mask], ['Windows', win]].map(x => `<div><small>${x[0]}</small><b>${esc(x[1])}</b></div>`).join('');
+}
+function renderExtra(){ renderVerdict(); drawForecast(); drawScore(); state.board ? drawBoard() : loadBoard(); }
 $('#aiPlan').onclick = () => { $('#log').scrollIntoView({ behavior: 'smooth', block: 'center' }); ask('Create my time-by-time plan for today and tomorrow morning.', 'plan'); };
 setInterval(() => {
   if (!state.fetched) return; const sec = Math.floor((Date.now() - state.fetched) / 1000);

@@ -1,77 +1,50 @@
-# Clear Air Daily: Urban Air Quality Assistant
+# Clear Air Daily
 
-Live AQI for any city, a personalised low-exposure routine, indoor air hacks, a CO2 "switch" calculator,
-and an AI chat assistant (Google Gemini, free tier). If the AI is busy or offline, the app falls back to
-built-in rules, so the demo never breaks.
+An urban air quality assistant for families and communities facing winter smog. It turns the AQI number into answers: **what to do today**, when to step out, how to protect people at home, and what each choice is worth.
 
-- Air data: Open-Meteo Air Quality API (free, no key)
-- AI: Gemini via a serverless function (`api/chat.js`), key hidden on the server
-- No database, no build step
+**Live demo:** https://urban-air-quality-nine.vercel.app
 
-## 1. Get a free Gemini key (2 minutes)
-1. Open https://aistudio.google.com/apikey and sign in with Google.
-2. Click **Create API key** and copy it. Do not share it or commit it to GitHub.
+## What it does
+- **Live air quality for any city**, in India's CPCB National AQI (default) or the US EPA scale, with the main pollutant. Auto-refreshes every 5 minutes.
+- **"What to do today":** outdoors / mask / windows in plain language, adapted to the household.
+- **Cleanest hours** for the next 24 hours (ranked by PM2.5) and a multi-day smog outlook with alerts.
+- **Live ranking of 12 Indian cities.**
+- **Household plan** (children, elders, asthma, pregnancy, commute, cooking, heating). Every tip states its direct impact.
+- **AI assistant (Google Gemini):** answers with live data, can look up any other city, and builds a time-by-time day plan. Built-in rules answer if the AI is unavailable.
+- **CO2 "switch" calculator** and a **Clean Air Score** with streaks.
 
-## 2. Push to GitHub
-```
-git init
-git add .
-git commit -m "Clear Air Daily"
-git branch -M main
-git remote add origin https://github.com/YOUR_NAME/clear-air-daily.git
-git push -u origin main
-```
-(Create the empty repo on github.com first.)
+## How it works
+`public/index.html` (UI + logic) -> Open-Meteo (live air data + geocoding, no key) and `api/chat.js` (Vercel serverless function) -> Gemini. The Gemini key exists only as a server-side environment variable.
 
-## 3. Deploy on Vercel (free)
-1. Go to https://vercel.com, sign up with GitHub.
-2. **Add New > Project**, import `clear-air-daily`.
-3. Leave Framework as **Other**. Open **Environment Variables**, add `GEMINI_API_KEY` = your key.
-4. Click **Deploy**. You get a link like `https://clear-air-daily.vercel.app`.
+## Deploy (free)
+1. Get a Gemini key at https://aistudio.google.com/apikey (never share or commit it).
+2. Push this repo to GitHub, then import it at https://vercel.com (framework: **Other**).
+3. Add environment variable `GEMINI_API_KEY`. Optional: `HEALTH_TOKEN` (any long random text) to enable the live test at `/api/health?token=...`.
+4. Deploy. Environment variables apply to new deployments, so **Redeploy** after changing them.
 
-Changed the key later? Vercel > Project > Settings > Environment Variables, then **Redeploy**.
+Local run: `npm i -g vercel`, copy `.env.example` to `.env`, run `vercel dev`.
 
-## Run locally (optional)
-```
-npm i -g vercel
-cp .env.example .env     # put your key inside
-vercel dev
-```
-Open http://localhost:3000. (Opening index.html directly works for air data, but the AI needs `vercel dev`.)
-
-## Hackathon checklist
-- Test the live link on your phone before the demo.
-- Ask 2 or 3 chat questions beforehand to confirm "Basic guidance mode" is NOT showing (that means the key works).
-- Free-tier limits are per key; the app limits each visitor to 15 questions/minute. Don't let judges' traffic share a key with other projects.
-- Have backup: the offline fallback still answers common questions if Gemini is down.
-
-## Honest notes (say these in the pitch)
-- Cigarette equivalence (22 ug/m3 PM2.5 = 1 cigarette/day) is a rule of thumb from Berkeley Earth.
-- CO2 factors are approximate averages: car 170, scooter 70, bus 45, metro 30 g per passenger-km.
-- Modelled AQI (CAMS) can differ from your nearest ground station; it is guidance, not medical advice.
-
-## Troubleshooting
-First, open `YOUR-LINK/api/health` in a browser. It shows whether the key is set and whether Google accepts it.
-
-| Symptom | Fix |
-|---|---|
-| Chat shows "Basic guidance mode" | Key missing/wrong, or free quota used. Check Vercel > Settings > Environment Variables, then Redeploy. Check Vercel > Logs for `Gemini ... 4xx`. |
-| `GEMINI_API_KEY` added but no effect | Env vars apply only to NEW deployments. Click Redeploy. |
-| "Could not load live air data" | Open-Meteo is briefly down or blocked on that network. Retry; the page keeps the last good data. |
-| Page unstyled / fonts missing | Fine, system fonts are the fallback. |
-| 404 on the live link | In Vercel project settings, Output Directory must be `public` (vercel.json sets this). |
-| Location button does nothing | Browsers allow it only on https (Vercel gives https) and after you click Allow. |
-Never commit `.env` or paste the key in chat/screenshots. If leaked, delete it in AI Studio and make a new one.
+## Security
+See [SECURITY.md](SECURITY.md). Highlights: no secrets in the repo, same-site-only AI endpoint, topic filter, input caps, per-visitor and global rate limits, strict CSP and security headers, escaped rendering (XSS-tested), `/api/health` locked behind a token. Turn on GitHub **Secret scanning** and **Push protection** in your repo settings.
 
 ## Tests
 ```
 npm install
 npm test
 ```
-14 automated tests cover the serverless function (validation, model fallback, rate limiting, input caps) and the UI (live data, plan logic, calculator, XSS escaping, offline fallback).
+40 automated tests cover the serverless function (validation, model discovery and fallback, rate limits, origin and topic checks), the health endpoint, CPCB maths at every breakpoint, the 24-hour averaging, window selection, scale toggle, XSS escaping and the offline fallback.
 
-## Architecture
-`public/index.html` (UI + logic) -> Open-Meteo (live air + geocoding, no key) and `api/chat.js` (Vercel function) -> Gemini. The key never reaches the browser.
+## Honest limits
+- Air data is a **model forecast** (Copernicus CAMS, about 45 km grid, 3-hourly steps interpolated hourly), not a street-level measurement. Check your local CPCB station for the official reading.
+- India AQI is computed from PM2.5 and PM10 using CPCB breakpoints and a trailing 24-hour average. Official values use more pollutants.
+- Safety guidance follows the stricter US scale. This is guidance, not medical advice.
 
-## AQI scales
-The page defaults to India's National AQI (CPCB) and can switch to the US EPA scale. CPCB values are computed from live PM2.5 and PM10 with the official breakpoint tables (worst sub-index wins); daily values in the 7-day outlook use the day's mean PM, like the official 24-hour method. Hourly and "now" values are estimates because the free data source does not supply the official index. Safety guidance follows the stricter US scale. Breakpoint maths is unit-tested (`tests/app.test.js`).
+## Troubleshooting
+| Symptom | Fix |
+|---|---|
+| Chat shows "Basic guidance mode" | The note says why. Usually the key is missing, rejected, or the free quota is used. Update `GEMINI_API_KEY` in Vercel and Redeploy. |
+| Key suspended or exposed | Delete it in AI Studio, create a new one, update Vercel, Redeploy. |
+| Page shows no data | Open-Meteo may be briefly unreachable. Retry in a minute. |
+| 404 on the live link | Vercel Output Directory must be `public` (set in `vercel.json`). |
+
+MIT licensed.

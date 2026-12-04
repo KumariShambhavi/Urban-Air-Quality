@@ -3,6 +3,8 @@
 const { getModels, markGood } = require('./_models');
 const hits = new Map(); // tiny per-instance rate limiter to protect the free quota
 let globalHits = [];
+// Only air-quality / health / home / commute questions are served, so the endpoint is useless as a free general-purpose chatbot.
+const ON_TOPIC = /air|aqi|smog|pollut|mask|n95|purif|filter|dust|pm ?2|pm ?10|breath|asthma|lung|child|kid|baby|elder|health|outdoor|outside|indoor|window|cook|stove|kitchen|heat|commut|\bcar\b|bike|metro|\bbus\b|walk|cycl|traffic|co2|carbon|emission|plan|today|tomorrow|school|exercis|sleep|bedroom|burn|fog|haze|stubble|cracker|diwali|weather|city|colony|society|rwa|clean|wash|mop/i;
 
 const SYSTEM = `You are the Urban Air Quality Assistant, helping families and communities cope with winter smog and urban air pollution.
 Rules:
@@ -23,9 +25,9 @@ PLAN MODE: Write a time-by-time plan for the rest of today and tomorrow morning.
 
 function clean(messages) {
   const out = (Array.isArray(messages) ? messages : [])
-    .slice(-8)
+    .slice(-6)
     .filter(m => m && typeof m.text === 'string' && m.text.trim())
-    .map(m => ({ role: m.role === 'model' ? 'model' : 'user', parts: [{ text: m.text.slice(0, 1500) }] }));
+    .map(m => ({ role: m.role === 'model' ? 'model' : 'user', parts: [{ text: m.text.slice(0, 800) }] }));
   while (out.length && out[0].role !== 'user') out.shift();
   return out;
 }
@@ -63,18 +65,22 @@ module.exports = async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
 
+  let sameOrigin = false;
+  try { sameOrigin = new URL(String(req.headers.origin || '')).host === req.headers.host; } catch {}
+  if (!sameOrigin) return res.status(403).json({ error: 'forbidden' });
+
   const key = process.env.GEMINI_API_KEY;
   if (!key) return res.status(503).json({ error: 'missing_key' });
 
   // global cap protects the free quota from bursts
   const t0 = Date.now();
   globalHits = globalHits.filter(t => t0 - t < 60000);
-  if (globalHits.length >= 50) return res.status(429).json({ error: 'busy' });
+  if (globalHits.length >= 20) return res.status(429).json({ error: 'busy' });
   globalHits.push(t0);
   if (hits.size > 2000) hits.clear();
   const ip = String(req.headers['x-forwarded-for'] || 'anon').split(',')[0].trim();
-  const recent = (hits.get(ip) || []).filter(t => t0 - t < 60000);
-  if (recent.length >= 15) return res.status(429).json({ error: 'rate_limited' });
+  const recent = (hits.get(ip) || []).filter(t => t0 - t < 3600000);
+  if (recent.filter(t => t0 - t < 60000).length >= 8 || recent.length >= 40) return res.status(429).json({ error: 'rate_limited' });
   recent.push(t0); hits.set(ip, recent);
 
   let body = req.body;
@@ -82,6 +88,8 @@ module.exports = async (req, res) => {
   body = body || {};
   const contents = clean(body.messages);
   if (!contents.length) return res.status(400).json({ error: 'empty' });
+  const lastUser = [...contents].reverse().find(m => m.role === 'user').parts[0].text;
+  if (body.mode !== 'plan' && lastUser.length > 40 && !ON_TOPIC.test(lastUser)) return res.status(400).json({ error: 'off_topic' });
   const context = String(body.context || '').slice(0, 1200);
   const planMode = body.mode === 'plan';
   const system = `${SYSTEM}${planMode ? PLAN : ''}\n\nCONTEXT:\n${context}`;
@@ -103,3 +111,5 @@ module.exports = async (req, res) => {
   }
   return res.status(502).json({ error: 'ai_unavailable', detail: tried });
 };
+
+module.exports._resetLimits = () => { hits.clear(); globalHits = []; };
